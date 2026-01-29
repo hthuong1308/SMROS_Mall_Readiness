@@ -91,6 +91,26 @@ function evaluateSoftGateStatus(gate) {
     return now <= deadline ? "G1" : "G2";
 }
 
+function reconcileLockWithGate() {
+    const gate = initSoftGateIfMissing();
+    const locked = (localStorage.getItem(SOFT_GATE_LOCK_KEY) === "1");
+
+    // CHỈ CHO LOCK NẾU GATE PASS
+    if (locked && gate?.gate_status !== "PASS") {
+        localStorage.removeItem(SOFT_GATE_LOCK_KEY);
+        enableAllInputs();
+        return false;
+    }
+
+    // Nếu gate PASS thì đảm bảo có lock
+    if (gate?.gate_status === "PASS") {
+        localStorage.setItem(SOFT_GATE_LOCK_KEY, "1");
+        disableAllInputs();
+        return true;
+    }
+
+    return locked;
+}
 function getRuleIdByKey(key) {
     const RULE_MAP = { op04: "OP-04", pen01: "PEN-01", co01: "CO-01", sc02: "SC-02" };
     return RULE_MAP[key];
@@ -126,7 +146,9 @@ function disableAllInputs() {
 }
 
 function enableAllInputs() {
-    const locked = (localStorage.getItem(SOFT_GATE_LOCK_KEY) === "1");
+    // nếu gate PASS hoặc lock key = 1 thì không mở
+    const gate = initSoftGateIfMissing();
+    const locked = (localStorage.getItem(SOFT_GATE_LOCK_KEY) === "1") || (gate?.gate_status === "PASS");
     if (locked) return;
 
     Object.keys(inputs).forEach(key => {
@@ -134,6 +156,7 @@ function enableAllInputs() {
         if (el) el.disabled = false;
     });
 }
+
 
 
 /**
@@ -271,10 +294,12 @@ function validateInput(key) {
  */
 
 function updateProgress() {
-    // đảm bảo gate tồn tại
     const gate = initSoftGateIfMissing();
+    if (!gate) return;
 
-    // đếm số tiêu chí PASS
+    // dọn lock sai (nếu có)
+    reconcileLockWithGate();
+
     const items = gate?.soft?.items || {};
     const passCount =
         (items["OP-04"]?.passed ? 1 : 0) +
@@ -289,25 +314,22 @@ function updateProgress() {
     const status = gate?.gate_status || "G1";
 
     const canNext = (status === "PASS");
-    const locked = (localStorage.getItem(SOFT_GATE_LOCK_KEY) === "1");
 
-    if (canNext) {
-        if (nextBtn) {
+    if (nextBtn) {
+        if (canNext) {
             nextBtn.classList.remove('disabled');
             nextBtn.disabled = false;
             nextBtn.textContent = "Xem kết quả";
-        }
-        // KHÔNG freeze ở đây nữa
-        if (locked) disableAllInputs();
-        else enableAllInputs();
-    } else {
-        if (nextBtn) {
+        } else {
             nextBtn.classList.add('disabled');
             nextBtn.disabled = true;
             nextBtn.textContent = `Chưa đạt (Gate: ${status})`;
         }
-        enableAllInputs();
     }
+
+    // nếu chưa PASS → chắc chắn cho nhập
+    if (status !== "PASS") enableAllInputs();
+    else disableAllInputs();
 }
 
 function syncAllInputsToGateAndUI() {
@@ -679,18 +701,22 @@ function initializeEventListeners() {
         if (!input) return;
 
         input.addEventListener('input', () => {
-            const locked = (localStorage.getItem(SOFT_GATE_LOCK_KEY) === "1");
-            if (locked) {
-                disableAllInputs();
-                updateProgress();
-                return;
-            }
+            // ✅ nếu đang lock thật sự thì thôi (KHÔNG disableAllInputs ở đây nữa)
+            if (reconcileLockWithGate()) return;
+
+            validateInput(key);
+            updateProgress();
+        });
+
+        input.addEventListener('blur', () => {
+            if (reconcileLockWithGate()) return;
 
             validateInput(key);
             updateProgress();
         });
     });
 }
+
 
 function restoreSoftKOFromSession() {
     const raw = sessionStorage.getItem("softKoData");
@@ -715,23 +741,26 @@ function restoreSoftKOFromSession() {
 
 // Initialize when DOM is ready
 document.addEventListener('DOMContentLoaded', () => {
-    initializeEventListeners();
     initSoftGateIfMissing();
+
+    // ✅ Gỡ lock nếu lock cũ nhưng gate chưa PASS
+    reconcileLockWithGate();
+
+    initializeEventListeners();
     restoreSoftKOFromSession();
+
+    // Re-render UI
+    Object.keys(inputs).forEach(key => validateInput(key));
     updateProgress();
 
-    // Nếu đã lock từ lần trước (đã bấm "Xem kết quả") thì khóa toàn bộ input
-    if (localStorage.getItem(SOFT_GATE_LOCK_KEY) === "1") {
-        disableAllInputs();
-    }
-
-    // Bấm "Tiếp theo" sẽ chạy goNext (popup + countdown)
     const nextBtn = document.getElementById('nextBtn');
     if (nextBtn) {
         nextBtn.addEventListener('click', (e) => {
-            e.preventDefault(); // tránh reload nếu button nằm trong form
+            e.preventDefault();
             goNext();
         });
     }
 });
+;
+
 
